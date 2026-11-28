@@ -87,13 +87,13 @@ test('registerRoutedTools rejects unknown tool names', () => {
   assert.throws(() => registerRoutedTools(ctx, ['bash', 'nope']), /unknown routed tool name "nope"/);
 });
 
-test('apply-registered set still covers all seven (via ROUTED_TOOL_NAMES)', () => {
-  assert.deepEqual([...ROUTED_TOOL_NAMES].sort(), ['bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'write']);
+test('apply-registered set covers all eight routed tools (via ROUTED_TOOL_NAMES)', () => {
+  assert.deepEqual([...ROUTED_TOOL_NAMES].sort(), ['bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'working_directory', 'write']);
 });
 
 // ── selectShadowNames ───────────────────────────────────────────────────────
 test('selectShadowNames returns only names already visible in the agent view', () => {
-  const visible = new Set(['bash', 'read', 'write', 'edit', 'read_image', 'glob', 'grep']);
+  const visible = new Set(['bash', 'read', 'write', 'edit', 'read_image', 'glob', 'grep', 'working_directory']);
   const { agent } = makeAgent('/tmp/local', visible);
   assert.deepEqual(selectShadowNames(agent), ROUTED_TOOL_NAMES);
 });
@@ -159,7 +159,7 @@ test('hook: remote placeholder cwd → shadows only visible names', () => {
   const host = makeHostCtx();
   installToolRoutingHook(host);
   const placeholderCwd = mapRemoteToLocal(HOST_ID, REMOTE_PATH);
-  const visible = new Set(['bash', 'read', 'write', 'edit', 'read_image', 'glob', 'grep']);
+  const visible = new Set(['bash', 'read', 'write', 'edit', 'read_image', 'glob', 'grep', 'working_directory']);
   const { agent, registered } = makeAgent(placeholderCwd, visible);
   host._handler()({ agent });
   assert.deepEqual([...registered.keys()].sort(), [...ROUTED_TOOL_NAMES].sort());
@@ -183,16 +183,16 @@ test('hook: remote cwd with no visible tools → bash still registered (shell fo
   assert.deepEqual([...registered.keys()], ['bash'], 'bash must be registered without existence filtering');
 });
 
-test('hook: remote cwd + Windows view without bash → bash registered alongside six fs/search tools', () => {
+test('hook: remote cwd + Windows view without bash → bash registered alongside visible fs/search/wd tools', () => {
   const host = makeHostCtx();
   installToolRoutingHook(host);
   const placeholderCwd = mapRemoteToLocal(HOST_ID, REMOTE_PATH);
-  // Windows host standard preset: tool-bash is platform-disabled → view has no bash, only six file/search tools
-  const visible = new Set(['read', 'write', 'edit', 'read_image', 'glob', 'grep']);
+  // Windows host standard preset: tool-bash is platform-disabled → view has no bash
+  const visible = new Set(['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'working_directory']);
   const { agent, registered } = makeAgent(placeholderCwd, visible);
   host._handler()({ agent });
   assert.deepEqual([...registered.keys()].sort(), [...ROUTED_TOOL_NAMES].sort(),
-    'six file/search tools shadowed; bash is additionally registered (remote shell follows remote platform)');
+    'visible file/search/wd tools shadowed; bash is additionally registered (remote shell follows remote platform)');
 });
 
 test('hook: missing cwd → no throw, no registration', () => {

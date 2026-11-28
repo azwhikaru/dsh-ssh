@@ -1,26 +1,8 @@
-// @dsh-ssh/dsh-ssh — Typert remote contribution for the SSH host editor.
-// The official settings wire (api.settings.*) is NOT exposed to configuration
-// clients for plugin namespaces (hard whitelist in dsh-host-apiproxy/lib/
-// index.js:888 WEB_SETTINGS_NAMESPACES), so ALL host-editor RPC —
-// testConnection AND the CRUD listHosts/saveHost/deleteHost — rides this
-// self-built Typert remote:
-//   host:   SshRemoteService (ctx.ssh) + ctx.typert.register(HOST_TYPERT_CONTRIBUTION)
-//   client: ctx.remote.$mount(CLIENT_TYPERT_REMOTE) then ctx.remote.ssh.*
-// The host gateway (dsh-api-gateway/lib/index.js) resolves strict descriptors
-// from ctx.typert.local, validates the receiver's typertRemote binding, and
-// invokes ctx.get(service).<method>(...).
-//
-// Codec asymmetry is intentional and documented:
-//   - Host side uses { mode: 'src-json' } codecs (no validation in the bundle;
-//     ssh-core + hosts-model.validateHostConfig + the settings schema do the
-//     real validation).
-//   - Client side MUST use { mode: 'strict' } codecs (dsh-api-gateway client
-//     rejects src-json at $mount). The strict schema is a JSON passthrough
-//     (parse = identity): values are already validated host-side and the wire
-//     gateway re-asserts JSON-safety. This keeps client.js free of a zod
-//     dependency while satisfying the strict-codec contract.
-// This module is pure data + a shape checker (no imports) so it is testable
-// under node --test. client.js inlines the same descriptor objects.
+// @dsh-ssh/dsh-ssh — Typert remote contribution for SSH host management,
+// remote directory browsing, native key file selection, and direct SSH sessions.
+// Host side uses { mode: 'src-json' } codecs; client side uses { mode: 'strict' }
+// codecs exposing `create: () => ({ parse })`.
+// Pure data + structural checker (zero imports) so node --test and client.js stay in sync.
 
 export const REMOTE_PACKAGE = '@dsh-ssh/dsh-ssh';
 export const REMOTE_SERVICE = 'ssh';
@@ -33,7 +15,6 @@ export const SAVE_HOST_METHOD = 'saveHost';
 export const SAVE_HOST_ENDPOINT = REMOTE_NAMESPACE + '/' + SAVE_HOST_METHOD;
 export const DELETE_HOST_METHOD = 'deleteHost';
 export const DELETE_HOST_ENDPOINT = REMOTE_NAMESPACE + '/' + DELETE_HOST_METHOD;
-// Remote directory browsing + placeholder creation (remote workspace flow).
 export const LIST_REMOTE_DIR_METHOD = 'listRemoteDir';
 export const LIST_REMOTE_DIR_ENDPOINT = REMOTE_NAMESPACE + '/' + LIST_REMOTE_DIR_METHOD;
 export const STAT_REMOTE_METHOD = 'statRemote';
@@ -42,18 +23,24 @@ export const RESOLVE_REMOTE_HOME_METHOD = 'resolveRemoteHome';
 export const RESOLVE_REMOTE_HOME_ENDPOINT = REMOTE_NAMESPACE + '/' + RESOLVE_REMOTE_HOME_METHOD;
 export const CREATE_PLACEHOLDER_METHOD = 'createPlaceholder';
 export const CREATE_PLACEHOLDER_ENDPOINT = REMOTE_NAMESPACE + '/' + CREATE_PLACEHOLDER_METHOD;
-// TOFU trust-save: append the user-confirmed host public key to known_hosts.
 export const TRUST_HOST_KEY_METHOD = 'trustHostKey';
 export const TRUST_HOST_KEY_ENDPOINT = REMOTE_NAMESPACE + '/' + TRUST_HOST_KEY_METHOD;
+export const CREATE_BARE_PLACEHOLDER_METHOD = 'createBarePlaceholder';
+export const CREATE_BARE_PLACEHOLDER_ENDPOINT = REMOTE_NAMESPACE + '/' + CREATE_BARE_PLACEHOLDER_METHOD;
+export const CONNECT_BARE_QUICK_METHOD = 'connectBareQuick';
+export const CONNECT_BARE_QUICK_ENDPOINT = REMOTE_NAMESPACE + '/' + CONNECT_BARE_QUICK_METHOD;
+export const PICK_PRIVATE_KEY_FILE_METHOD = 'pickPrivateKeyFile';
+export const PICK_PRIVATE_KEY_FILE_ENDPOINT = REMOTE_NAMESPACE + '/' + PICK_PRIVATE_KEY_FILE_METHOD;
 
 const SRC_JSON = { mode: 'src-json' };
+const PASSTHROUGH_PARSER = Object.freeze({ parse: (value) => value });
 
-/** Identity JSON schema satisfying the strict-codec contract. */
+/** Identity JSON schema satisfying the strict-codec contract (`create: () => schema`). */
 function passthroughSchema(typeSymbol) {
   return {
     mode: 'strict',
     typeSymbol,
-    schema: { parse: (value) => value },
+    create: () => PASSTHROUGH_PARSER,
   };
 }
 
@@ -83,10 +70,6 @@ function listHostsDescriptor(client) {
   return descriptor(client, LIST_HOSTS_METHOD, [], 'ListHostsResult');
 }
 
-// revision is an optional (src-json host side) optimistic-concurrency guard:
-// the client echoes the listHosts revision and the host passes it to
-// settings.mutate as expectedRevision; a stale one rejects with
-// SETTINGS_CONFLICT and the client prompts a refresh.
 function saveHostDescriptor(client) {
   return descriptor(client, SAVE_HOST_METHOD, ['id', 'patch', 'revision'], 'SaveHostResult');
 }
@@ -95,8 +78,6 @@ function deleteHostDescriptor(client) {
   return descriptor(client, DELETE_HOST_METHOD, ['id', 'revision'], 'DeleteHostResult');
 }
 
-// Browse endpoints: positional wire args (Typert dispatch order); all returned
-// values are JSON-safe (entries are {name,type,size?,mtime?}).
 function listRemoteDirDescriptor(client) {
   return descriptor(client, LIST_REMOTE_DIR_METHOD, ['hostId', 'path'], 'ListRemoteDirResult');
 }
@@ -113,14 +94,23 @@ function createPlaceholderDescriptor(client) {
   return descriptor(client, CREATE_PLACEHOLDER_METHOD, ['hostId', 'remotePath'], 'CreatePlaceholderResult');
 }
 
-// trustHostKey(hostId, rawKeyBase64, fingerprint): rawKeyBase64 is the base64 of the
-// key the user confirmed in the dialog; fingerprint is the SHA256 fingerprint shown
-// there (validated by the host before writing).
 function trustHostKeyDescriptor(client) {
-  return descriptor(client, TRUST_HOST_KEY_METHOD, ['hostId', 'rawKeyBase64', 'fingerprint'], 'TrustHostKeyResult');
+  return descriptor(client, TRUST_HOST_KEY_METHOD, ['hostId', 'rawKeyBase64', 'fingerprint', 'target'], 'TrustHostKeyResult');
 }
 
-/** Host-side contribution: ctx.typert.register(this) makes the gateway claim the /api/ssh/* endpoints. */
+function createBarePlaceholderDescriptor(client) {
+  return descriptor(client, CREATE_BARE_PLACEHOLDER_METHOD, ['hostId'], 'CreateBarePlaceholderResult');
+}
+
+function connectBareQuickDescriptor(client) {
+  return descriptor(client, CONNECT_BARE_QUICK_METHOD, ['cfg', 'saveHost'], 'ConnectBareQuickResult');
+}
+
+function pickPrivateKeyFileDescriptor(client) {
+  return descriptor(client, PICK_PRIVATE_KEY_FILE_METHOD, ['options'], 'PickPrivateKeyFileResult');
+}
+
+/** Host-side contribution: ctx.typert.register(this) claims the /api/ssh/* endpoints. */
 export const HOST_TYPERT_CONTRIBUTION = Object.freeze({
   package: REMOTE_PACKAGE,
   face: 'host',
@@ -135,6 +125,9 @@ export const HOST_TYPERT_CONTRIBUTION = Object.freeze({
     Object.freeze(resolveRemoteHomeDescriptor(false)),
     Object.freeze(createPlaceholderDescriptor(false)),
     Object.freeze(trustHostKeyDescriptor(false)),
+    Object.freeze(createBarePlaceholderDescriptor(false)),
+    Object.freeze(connectBareQuickDescriptor(false)),
+    Object.freeze(pickPrivateKeyFileDescriptor(false)),
   ]),
   model: undefined,
 });
@@ -152,14 +145,23 @@ export const CLIENT_TYPERT_REMOTE = Object.freeze({
     Object.freeze(resolveRemoteHomeDescriptor(true)),
     Object.freeze(createPlaceholderDescriptor(true)),
     Object.freeze(trustHostKeyDescriptor(true)),
+    Object.freeze(createBarePlaceholderDescriptor(true)),
+    Object.freeze(connectBareQuickDescriptor(true)),
+    Object.freeze(pickPrivateKeyFileDescriptor(true)),
   ]),
 });
 
+function isValidStrictCodec(codec) {
+  if (!codec || typeof codec !== 'object' || codec.mode !== 'strict') return false;
+  if (typeof codec.typeSymbol !== 'string' || codec.typeSymbol.length === 0) return false;
+  if (typeof codec.create !== 'function') return false;
+  const schema = codec.create();
+  return Boolean(schema && typeof schema.parse === 'function');
+}
+
 /**
- * Structural checker mirroring dsh-typert-registry/lib/index.js validateInvocation
- * + the client-side strict-codec rule (dsh-api-gateway/lib/client.js
- * requireStrictCodec). Throws on the first violation; used by unit tests and
- * by src/remote.js before registering.
+ * Structural checker mirroring dsh-typert-registry validateInvocation and
+ * dsh-api-gateway strict-codec enforcement (`create: () => schema`).
  */
 export function assertContributionShape(contribution) {
   if (!contribution || typeof contribution !== 'object') throw new Error('typert contribution must be an object');
@@ -171,8 +173,6 @@ export function assertContributionShape(contribution) {
       throw new Error('typert: invalid ' + subject + ' ' + JSON.stringify(value));
     }
   };
-  // validateInvocation (dsh-typert-registry/lib/index.js:510) requires only a
-  // NONEMPTY id — generated ids are '<package>#<ns>/<method>' and legally carry '#'.
   const nonempty = (subject, value) => {
     if (typeof value !== 'string' || value.length === 0) {
       throw new Error('typert: invalid ' + subject + ' ' + JSON.stringify(value));
@@ -183,15 +183,17 @@ export function assertContributionShape(contribution) {
       throw new Error('typert: invalid ' + subject + ' ' + JSON.stringify(value));
     }
   };
-  const codec = (codec, subject, requireStrict) => {
-    if (!codec || typeof codec !== 'object') throw new Error('typert: ' + subject + ' has no codec');
-    if (codec.mode === 'src-json') {
+  const codec = (c, subject, requireStrict) => {
+    if (!c || typeof c !== 'object') throw new Error('typert: ' + subject + ' has no codec');
+    if (c.mode === 'src-json') {
       if (requireStrict) throw new Error('typert: ' + subject + ' client codec must be strict');
       return;
     }
-    if (codec.mode !== 'strict') throw new Error('typert: ' + subject + ' has unknown codec mode');
-    if (typeof codec.typeSymbol !== 'string' || codec.typeSymbol.length === 0) throw new Error('typert: ' + subject + ' strict codec needs typeSymbol');
-    if (!codec.schema || typeof codec.schema.parse !== 'function') throw new Error('typert: ' + subject + ' strict codec has no parse()');
+    if (c.mode !== 'strict') throw new Error('typert: ' + subject + ' has unknown codec mode');
+    if (typeof c.typeSymbol !== 'string' || c.typeSymbol.length === 0) throw new Error('typert: ' + subject + ' strict codec needs typeSymbol');
+    if (typeof c.create !== 'function') throw new Error('typert: ' + subject + ' strict codec needs create()');
+    const created = c.create();
+    if (!created || typeof created.parse !== 'function') throw new Error('typert: ' + subject + ' strict codec create() has no parse()');
   };
   const endpoints = new Set();
   const ids = new Set();
@@ -208,7 +210,7 @@ export function assertContributionShape(contribution) {
     if (d.invocation && d.invocation.kind !== 'direct' && d.invocation.kind !== 'context') {
       throw new Error('typert: invocation "' + d.id + '" has invalid invocation kind');
     }
-    codec(d.result, d.id + ' result', isHost ? false : true);
+    codec(d.result, d.id + ' result', !isHost);
     const wires = new Set();
     if (Array.isArray(d.parameters)) {
       for (const p of d.parameters) {
@@ -222,7 +224,7 @@ export function assertContributionShape(contribution) {
         } else if (p.lookup !== undefined) {
           throw new Error('typert: invocation "' + d.id + '" JSON parameter declares a lookup key');
         }
-        codec(p.codec, d.id + ' parameter ' + p.name, isHost ? false : true);
+        codec(p.codec, d.id + ' parameter ' + p.name, !isHost);
       }
     }
     if (d.cancellation !== undefined && (!d.cancellation || d.cancellation.parameter !== 'signal')) {
@@ -232,28 +234,21 @@ export function assertContributionShape(contribution) {
   return true;
 }
 
-/** True when a client descriptor carries strict codecs everywhere (used by tests). */
+/** True when every parameter and result codec in descriptors is a valid strict codec. */
 export function allClientCodecsStrict(descriptors) {
   return descriptors.every((d) => {
-    const ok = (c) => c && c.mode === 'strict' && typeof c.schema?.parse === 'function';
-    return ok(d.result) && d.parameters.every((p) => ok(p.codec)) && (d.invocation.kind !== 'context' || ok(d.invocation.codec));
+    return isValidStrictCodec(d.result)
+      && d.parameters.every((p) => isValidStrictCodec(p.codec))
+      && (d.invocation.kind !== 'context' || isValidStrictCodec(d.invocation.codec));
   });
 }
 
-/**
- * Unwrap a gateway response: dsh-api-gateway wraps every host method return value as
- *   { ok: true, value } (success) / { ok: false, error } (business failure)
- * (lib/index.js:123-131 invokeRpc; lib/client.js:258-265 client invoke). Every
- * ctx.remote.ssh.* promise on the client resolves to this shape — a bare value (e.g.
- * resolveRemoteHome's string) never reaches the UI directly and must go through this
- * helper. Returns value on ok; null on failure/non-shape (the error is not lost; it
- * flows through remoteResponseError). Kept in sync with the inline copy in client.js.
- */
+/** Unwrap a gateway response ({ ok: true, value } | { ok: false, error }). */
 export function unwrapRemoteResponse(response) {
   return response && typeof response === 'object' && response.ok === true ? response.value : null;
 }
 
-/** Extract a displayable error message from a gateway failure response; fallback when none exists. */
+/** Extract a displayable error message from a gateway failure response. */
 export function remoteResponseError(response, fallback) {
   const err = response && typeof response === 'object' ? response : null;
   const msg = err && err.error && typeof err.error === 'object' && typeof err.error.message === 'string'
@@ -262,20 +257,7 @@ export function remoteResponseError(response, fallback) {
   return msg || fallback;
 }
 
-/**
- * Detect a missing directory-browsing capability. When the host-side composed
- * directory picker serves only the "native" capability, host.listDirectory /
- * host.createDirectory return
- *   { code: "directory-picker-unavailable",
- *     message: 'host.listDirectory needs the browse capability; the composed picker serves "native"',
- *     details: { capability: "native" } }
- * (dsh-host-apiproxy/lib/index.js:3174-3204); the client-side
- * ctx.workspaces.listDirectory/createDirectory wrap them as DirectoryBrowseError
- * (err.rpcError carries that business code, err.message is prefixed
- * "directory browse failed:"). Matches the business code or the host message
- * "needs the browse capability" — the trigger for the native-dialog fallback.
- * Kept in sync with the inline copy in client.js.
- */
+/** Detect a missing directory-browsing capability error from the host directory picker. */
 export function isBrowseCapabilityError(err) {
   if (!err || typeof err !== 'object') return false;
   const rpc = err.rpcError && typeof err.rpcError === 'object' ? err.rpcError : null;
@@ -285,4 +267,3 @@ export function isBrowseCapabilityError(err) {
   return rpcMsg.indexOf('needs the browse capability') !== -1
     || errMsg.indexOf('needs the browse capability') !== -1;
 }
-

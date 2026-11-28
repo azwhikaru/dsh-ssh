@@ -58,7 +58,7 @@ test('isValidHostId rejects traversal and unsafe segments', () => {
 test('mapRemoteToLocal/mapLocalToRemote round-trip', () => {
   const local = mapRemoteToLocal('h1', '/data/work', ENV);
   assert.equal(toPosix(local), '/tmp/dsh-ssh-test-remote-root/h1/' + encodeRemotePath('/data/work'));
-  assert.deepEqual(mapLocalToRemote(local, ENV), { hostId: 'h1', remotePath: '/data/work' });
+  assert.deepEqual(mapLocalToRemote(local, ENV), { hostId: 'h1', remotePath: '/data/work', mode: 'workspace' });
 });
 
 test('mapLocalToRemote rejects wrong shape / non-absolute / traversal', () => {
@@ -75,7 +75,7 @@ test('mapLocalToRemote rejects wrong shape / non-absolute / traversal', () => {
 
 test('routeByCwd: remote only for exact <root>/<hostId>/<encoded>', () => {
   const local = mapRemoteToLocal('h1', '/data/work', ENV);
-  assert.deepEqual(routeByCwd(local, ENV), { kind: 'remote', hostId: 'h1', remoteCwd: '/data/work' });
+  assert.deepEqual(routeByCwd(local, ENV), { kind: 'remote', mode: 'workspace', hostId: 'h1', remoteCwd: '/data/work' });
   assert.deepEqual(routeByCwd('/tmp/dsh-ssh-test-remote-root/h1', ENV), { kind: 'local' });
   assert.deepEqual(routeByCwd(local + '/sub/file', ENV), { kind: 'local' });
   assert.deepEqual(routeByCwd('/home/devuser/project', ENV), { kind: 'local' });

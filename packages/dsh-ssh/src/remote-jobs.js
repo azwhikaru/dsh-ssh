@@ -93,11 +93,11 @@ export function parseSpawnPid(text) {
 }
 
 // ── Runtime job hooks ────────────────────────────────────────────────────────
-// Called inside jobs.start's run() (must return hooks synchronously; the actual
-// spawn is async). conn: an acquired SshConn; kind: the kind used for registration
-// (official bash uses 'bash').
-// Returns { cancel, done, readOutput }; startup info (_meta/_state) is attached for tests.
-export function createRemoteBashJobHooks({ conn, cmd, cwd, hostId, jobDir, pollMs }) {
+// Called inside jobs.start's run(handle) (must return hooks synchronously; the
+// actual spawn is async). When a JobHandle (`handle.append`) is supplied,
+// newly pulled log deltas are pushed directly into the registry's output ring;
+// synchronous `readOutput()` is retained for callers and unit tests.
+export function createRemoteBashJobHooks({ conn, cmd, cwd, hostId, jobDir, pollMs, handle }) {
   const t = token();
   const logPath = jobDir + '/' + t + '.log';
   const statusPath = jobDir + '/' + t + '.status';
@@ -160,17 +160,27 @@ export function createRemoteBashJobHooks({ conn, cmd, cwd, hostId, jobDir, pollM
     }
   }
 
-  // ── Synchronous readOutput local buffer ─────────────────────────────────
-  // The official registry.read() does not await readOutput(); job_output's text
-  // must be a string. So readOutput synchronously slices the buffered cursor delta;
-  // buffered is filled asynchronously by refreshLog() (from the done loop and test hooks).
+  // Local log buffer: pushes incremental deltas into JobHandle (`handle.append`)
+  // as refreshLog polls the remote log file, while keeping synchronous
+  // cursor-based `readOutput()` intact for callers and tests.
   let buffered = '';
   let cursor = 0;
+  let pushedLength = 0;
   async function refreshLog() {
     try {
-      buffered = await readLogFile();
+      const next = await readLogFile();
+      buffered = next;
+      if (handle && typeof handle.append === 'function' && next.length > pushedLength) {
+        const delta = next.slice(pushedLength);
+        pushedLength = next.length;
+        try {
+          handle.append(delta, { channel: 'stdout' });
+        } catch {
+          // Ignore handle append errors after job teardown.
+        }
+      }
     } catch {
-      /* pull failed (file not ready/deleted): keep the previous buffer */
+      // Pull failed (file not ready/deleted): keep previous buffer.
     }
   }
   // readOutput synchronously returns the buffered text added since the last read (cursor advances by chars).

@@ -53,26 +53,41 @@ export function displayHostTitle(host) {
   return name || (hostPart ? hostPart + (id ? ' (' + id + ')' : '') : id || '(unnamed)');
 }
 
+/** Whether a host profile is enabled (defaults to true when omitted). */
+export function isHostEnabled(host) {
+  return !(host && host.enabled === false);
+}
+
 /** Redacted auth mode: 'password' when the union discriminator says so. */
 export function displayAuthType(host) {
   return host?.auth && host.auth.type === 'password' ? 'password' : 'key';
 }
 
 /**
- * Build the persisted HostConfig for one form + optional new password.
- * auth.password is included ONLY when newPassword is non-empty (write-only
- * direction); a blank password means "keep the stored value" and the merge
- * layer preserves it (dict shape).
+ * Build the persisted HostConfig for one form + optional write-only secrets.
+ * `auth.password` / `auth.passphrase` are included ONLY when non-empty; a blank
+ * secret means "keep the stored value" and the merge layer preserves it.
+ * Setting `form.clearPassphrase = true` explicitly clears a stored key passphrase.
  */
-export function buildHostConfig(form, existingId, newPassword) {
-  const value = String(form?.newPassword ?? '');
-  const password = value.trim();
-  const auth = form?.authType === 'password'
-    ? (password ? { type: 'password', password } : { type: 'password' })
-    : { type: 'key', ...(String(form?.privateKeyPath ?? '').trim() ? { privateKeyPath: String(form.privateKeyPath).trim() } : {}) };
+export function buildHostConfig(form, existingId, newPassword, newPassphrase) {
+  const rawPassword = newPassword !== undefined ? newPassword : (form?.newPassword ?? '');
+  const password = String(rawPassword).trim();
+  const rawPassphrase = newPassphrase !== undefined ? newPassphrase : (form?.newPassphrase ?? '');
+  const passphrase = rawPassphrase !== null && rawPassphrase !== undefined ? String(rawPassphrase) : '';
+  let auth;
+  if (form?.authType === 'password') {
+    auth = password ? { type: 'password', password } : { type: 'password' };
+  } else {
+    auth = { type: 'key' };
+    const keyPath = String(form?.privateKeyPath ?? '').trim();
+    if (keyPath) auth.privateKeyPath = keyPath;
+    if (passphrase.length > 0) auth.passphrase = passphrase;
+    else if (form?.clearPassphrase === true) auth.clearPassphrase = true;
+  }
   const cfg = {
     id: existingId ?? newHostId(),
     name: String(form?.name ?? '').trim(),
+    enabled: form?.enabled !== false,
     host: String(form?.host ?? '').trim(),
     port: normalizePort(form?.port) ?? 22,
     user: String(form?.user ?? '').trim(),
@@ -96,12 +111,25 @@ export function secretPathFor(hostId) {
   return ['hosts', String(hostId), 'auth', 'password'];
 }
 
-/** Whether the redacted describe() secrets list reports a set password for hostId. */
-export function isHostSecretSet(secrets, hostId) {
+/** Secret slot path for one host's private-key passphrase in the settings section. */
+export function passphraseSecretPathFor(hostId) {
+  return ['hosts', String(hostId), 'auth', 'passphrase'];
+}
+
+function hasSecretPath(secrets, target) {
   if (!Array.isArray(secrets)) return false;
-  const target = ['hosts', String(hostId), 'auth', 'password'];
   return secrets.some((s) => s && s.set === true && Array.isArray(s.path)
     && s.path.length === target.length && s.path.every((p, i) => p === target[i]));
+}
+
+/** Whether the redacted describe() secrets list reports a set password for hostId. */
+export function isHostSecretSet(secrets, hostId) {
+  return hasSecretPath(secrets, secretPathFor(hostId));
+}
+
+/** Whether the redacted describe() secrets list reports a set key passphrase for hostId. */
+export function isHostPassphraseSet(secrets, hostId) {
+  return hasSecretPath(secrets, passphraseSecretPathFor(hostId));
 }
 
 /** Sort hosts dict into a display list (by name, then id). */
@@ -149,12 +177,18 @@ export function mergeHostPatch(current, patch, id) {
       ? String(auth.privateKeyPath).trim()
       : (curAuth?.type === 'key' ? (curAuth.privateKeyPath ?? '') : '');
     if (keyPath) nextAuth.privateKeyPath = keyPath;
+    if (auth.passphrase !== undefined && String(auth.passphrase).length > 0) {
+      nextAuth.passphrase = String(auth.passphrase);
+    } else if (auth.clearPassphrase !== true && curAuth?.type === 'key' && curAuth.passphrase) {
+      nextAuth.passphrase = curAuth.passphrase;
+    }
   } else {
     nextAuth = curAuth ? { ...curAuth } : { type: 'key' };
   }
   const next = {
     id: String(id),
     name: p.name !== undefined ? String(p.name).trim() : (cur.name ?? ''),
+    enabled: p.enabled !== undefined ? Boolean(p.enabled) : (cur.enabled !== undefined ? Boolean(cur.enabled) : true),
     host: p.host !== undefined ? String(p.host).trim() : (cur.host ?? ''),
     port: p.port !== undefined ? normalizePort(p.port) ?? 22 : (cur.port ?? 22),
     user: p.user !== undefined ? String(p.user).trim() : (cur.user ?? ''),
@@ -203,17 +237,22 @@ export function formatHostErrors(errors) {
 }
 
 /**
- * Deep-clone a hosts dict with every auth.password stripped — the redacted
- * view sent to the client (listHosts). The wire must never see the secret.
+ * Deep-clone a hosts dict with every write-only secret (`auth.password` and
+ * `auth.passphrase`) stripped — the redacted view sent to the client (listHosts).
  */
 export function redactHosts(hosts) {
   const out = {};
   for (const [id, host] of Object.entries(hosts ?? {})) {
     if (!host || typeof host !== 'object') { out[id] = host; continue; }
     const h = { ...host };
-    if (h.auth && typeof h.auth === 'object' && h.auth.type === 'password') {
-      h.auth = { ...h.auth };
-      delete h.auth.password;
+    if (h.auth && typeof h.auth === 'object') {
+      if (h.auth.type === 'password') {
+        h.auth = { ...h.auth };
+        delete h.auth.password;
+      } else if (h.auth.type === 'key' && Object.prototype.hasOwnProperty.call(h.auth, 'passphrase')) {
+        h.auth = { ...h.auth };
+        delete h.auth.passphrase;
+      }
     }
     out[id] = h;
   }
@@ -222,15 +261,17 @@ export function redactHosts(hosts) {
 
 /**
  * The redacted secrets list for a hosts dict (listHosts): one entry per host
- * that actually stores a password, shaped like the settings describe()
- * secrets slots ([{path, set}]) so the client's isHostSecretSet keeps working.
+ * that actually stores a password or key passphrase, shaped like the settings
+ * describe() secrets slots ([{path, set}]).
  */
 export function hostsSecretsList(hosts) {
   const secrets = [];
   for (const [id, host] of Object.entries(hosts ?? {})) {
-    if (host && typeof host === 'object' && host.auth && typeof host.auth === 'object'
-      && host.auth.type === 'password' && host.auth.password) {
+    if (!host || typeof host !== 'object' || !host.auth || typeof host.auth !== 'object') continue;
+    if (host.auth.type === 'password' && host.auth.password) {
       secrets.push({ path: secretPathFor(id), set: true });
+    } else if (host.auth.type === 'key' && host.auth.passphrase) {
+      secrets.push({ path: passphraseSecretPathFor(id), set: true });
     }
   }
   return secrets;
@@ -240,9 +281,6 @@ export function hostsSecretsList(hosts) {
  * Merge a client-supplied test-connection config with the stored host config
  * (host-side, where the unredacted value IS available). Fills auth material
  * and defaults that the redacted form could not carry.
- * @param cfg the client-sent partial config (may omit the secret).
- * @param stored the stored HostConfig from ctx.settings.get('dsh-ssh-hosts'), or undefined.
- * @returns the effective HostConfig for SshPool.testConnection.
  */
 export function mergeTestConfig(cfg, stored) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
@@ -251,13 +289,19 @@ export function mergeTestConfig(cfg, stored) {
   const host = c.host || (s ? s.host : undefined) || '';
   const port = normalizePort(c.port) ?? (s && s.port) ?? 22;
   const user = c.user || (s ? s.user : undefined) || '';
-  let auth = c.auth && typeof c.auth === 'object' ? c.auth : undefined;
-  if (!auth && s && s.auth) auth = s.auth;
+  let auth = c.auth && typeof c.auth === 'object' ? { ...c.auth } : undefined;
+  if (!auth && s && s.auth) auth = { ...s.auth };
   if (auth && typeof auth === 'object') {
     if (auth.type === 'password' && !auth.password && s?.auth?.type === 'password' && s.auth.password) {
       auth = { type: 'password', password: s.auth.password };
-    } else if (auth.type === 'key' && !auth.privateKeyPath && s?.auth?.type === 'key' && s.auth.privateKeyPath) {
-      auth = { ...auth, privateKeyPath: s.auth.privateKeyPath };
+    } else if (auth.type === 'key') {
+      if (!auth.privateKeyPath && s?.auth?.type === 'key' && s.auth.privateKeyPath) {
+        auth.privateKeyPath = s.auth.privateKeyPath;
+      }
+      if (!auth.passphrase && auth.clearPassphrase !== true && s?.auth?.type === 'key' && s.auth.passphrase) {
+        auth.passphrase = s.auth.passphrase;
+      }
+      delete auth.clearPassphrase;
     }
   }
   const merged = {
@@ -280,4 +324,80 @@ export function messageOf(error) {
     if (error.code) return String(error.code);
   }
   return String(error);
+}
+
+/**
+ * Parse a quick-connect SSH target string such as:
+ *   - "alice@203.0.113.10"
+ *   - "alice@203.0.113.10:2222"
+ *   - "alice@[2001:db8::1]:2222"
+ *   - "ssh -p 2222 alice@203.0.113.10"
+ *   - "ssh alice@203.0.113.10 -p 2222"
+ * Returns { ok: true, user, host, port } | { ok: false, error }.
+ */
+export function parseQuickConnectTarget(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { ok: false, error: 'required' };
+  const tokens = text.split(/\s+/).filter(Boolean);
+  let i = 0;
+  if (tokens[0] === 'ssh') i = 1;
+  let port = null;
+  let target = '';
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '-p' && i + 1 < tokens.length) {
+      port = normalizePort(tokens[i + 1]);
+      if (port === null) return { ok: false, error: 'port' };
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-p') && tok.length > 2) {
+      port = normalizePort(tok.slice(2));
+      if (port === null) return { ok: false, error: 'port' };
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    if (!target) target = tok;
+    i += 1;
+  }
+  if (!target) return { ok: false, error: 'required' };
+
+  let user = '';
+  let hostPort = target;
+  const atIdx = target.lastIndexOf('@');
+  if (atIdx !== -1) {
+    user = target.slice(0, atIdx).trim();
+    hostPort = target.slice(atIdx + 1).trim();
+  }
+
+  let host = hostPort;
+  if (hostPort.startsWith('[')) {
+    const close = hostPort.indexOf(']');
+    if (close === -1) return { ok: false, error: 'host' };
+    host = hostPort.slice(1, close).trim();
+    const rest = hostPort.slice(close + 1);
+    if (rest.startsWith(':')) {
+      const p = normalizePort(rest.slice(1));
+      if (p === null) return { ok: false, error: 'port' };
+      port = p;
+    } else if (rest.length > 0) {
+      return { ok: false, error: 'host' };
+    }
+  } else {
+    const firstColon = hostPort.indexOf(':');
+    const lastColon = hostPort.lastIndexOf(':');
+    if (firstColon !== -1 && firstColon === lastColon) {
+      host = hostPort.slice(0, lastColon).trim();
+      const p = normalizePort(hostPort.slice(lastColon + 1));
+      if (p === null) return { ok: false, error: 'port' };
+      port = p;
+    }
+  }
+
+  if (!host || host.includes(' ')) return { ok: false, error: 'host' };
+  return { ok: true, user, host, port: port ?? 22 };
 }

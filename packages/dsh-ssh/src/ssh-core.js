@@ -4,7 +4,7 @@
 //   SshConn (exec / execStream / sftp), SshPool (acquire/release/invalidate/testConnection/dispose).
 import { Client } from 'ssh2';
 import { createHmac, createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ExecFs } from './exec-fs.js'; // exec+base64 fallback used when SFTP is disabled
@@ -96,15 +96,22 @@ export function knownHostsPatterns(host, port) {
 }
 
 // key: raw host key Buffer (ssh2 hostVerifier input). Returns 'match' | 'mismatch' | 'unknown'.
+// Matches entries for the same host/port AND the same key algorithm (when known) so a
+// server presenting a different algorithm (e.g. ssh-ed25519 while known_hosts only holds
+// ecdsa-sha2-nistp256) yields 'unknown' (TOFU) rather than a false 'mismatch'.
 export function checkHostKey(host, port, key, entries) {
   const patterns = knownHostsPatterns(host, port);
   const b64 = key.toString('base64');
+  const alg = sshKeyTypeFromBlob(key);
   let seen = false;
   for (const e of entries) {
-    if (e && e.hashed) {
-      // OpenSSH hashed host: digest = HMAC-SHA1(key=salt, msg=host), stored base64.
-      const digest = createHmac('sha1', Buffer.from(e.hashedSalt, 'base64')).update(host).digest('base64');
-      if (digest === e.hashedHash) {
+    if (!e) continue;
+    if (alg && e.keyType && e.keyType !== alg) continue;
+    if (e.hashed) {
+      // OpenSSH hashed host: digest = HMAC-SHA1(key=salt, msg=hostpat), stored base64.
+      const salt = Buffer.from(e.hashedSalt, 'base64');
+      const matched = patterns.some((pat) => createHmac('sha1', salt).update(pat).digest('base64') === e.hashedHash);
+      if (matched) {
         seen = true;
         if (e.key === b64) return 'match';
       }
@@ -137,10 +144,9 @@ export function sshKeyTypeFromBlob(key) {
   }
 }
 
-// Throws SshError on mismatch (hard reject, stage 'verify-host-key'; v1 offers no
-// "still trust" override) or — unless acceptNew — on unknown, in which case the stage
-// is 'host-key-unknown' with host/port/fingerprint/rawKeyBase64/keyType set for the
-// frontend TOFU dialog.
+// Throws SshError on mismatch (hard reject, stage 'verify-host-key') or — unless
+// acceptNew — on unknown, in which case the stage is 'host-key-unknown' with
+// host/port/fingerprint/rawKeyBase64/keyType set for the frontend TOFU dialog.
 export function verifyHostKey(host, port, key, entries, opts = {}) {
   const v = checkHostKey(host, port, key, entries);
   const where = opts.knownHostsPath ? ' (' + opts.knownHostsPath + ')' : '';
@@ -181,7 +187,7 @@ export function makeHostVerifier(connState, opts) {
 function expandHome(p) {
   if (!p) return p;
   if (p === '~') return os.homedir();
-  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2));
   return p;
 }
 
@@ -205,8 +211,8 @@ export function knownHostsLine(host, port, keyType, keyBase64) {
 // rawKeyBase64 captured on failure); the host never re-handshakes to fetch the key
 // (avoids TOCTOU). keyType is derived from rawKey as a fallback.
 // @returns { appended: boolean, path }
-export async function appendKnownHost(path, host, port, keyType, keyBase64, opts = {}) {
-  const fp = expandHome(path);
+export async function appendKnownHost(filePath, host, port, keyType, keyBase64, opts = {}) {
+  const fp = expandHome(filePath);
   let text = '';
   try {
     text = await readFile(fp, 'utf8');
@@ -216,7 +222,7 @@ export async function appendKnownHost(path, host, port, keyType, keyBase64, opts
       throw new SshError({
         hostId: opts.hostId ?? '',
         stage: 'trust-host-key',
-        message: 'cannot read known_hosts ' + path + ': ' + err.message,
+        message: 'cannot read known_hosts ' + filePath + ': ' + err.message,
         cause: err,
       });
     }
@@ -225,14 +231,15 @@ export async function appendKnownHost(path, host, port, keyType, keyBase64, opts
   for (const e of parseKnownHosts(text)) {
     if (e && e.hashed) continue; // hashed entries cannot be compared as plaintext; skip
     if (patterns.includes(e.hostPat) && e.keyType === keyType && e.key === keyBase64) {
-      return { appended: false, path };
+      return { appended: false, path: filePath };
     }
   }
   const line = knownHostsLine(host, port, keyType, keyBase64);
   const body = text.trim();
   const next = (body === '' ? '' : (text.endsWith('\n') ? text : text + '\n')) + line + '\n';
+  await mkdir(path.dirname(fp), { recursive: true });
   await writeFile(fp, next, 'utf8');
-  return { appended: true, path };
+  return { appended: true, path: filePath };
 }
 
 // ---------- SshConn ----------
@@ -273,10 +280,32 @@ export class SshConn {
     this.verifyError = null;
   }
 
+  _sanitizeAuthMessage(msg) {
+    let text = String(msg ?? '');
+    const auth = this.cfg?.auth;
+    if (auth?.password && text.includes(auth.password)) {
+      text = text.split(auth.password).join('[redacted]');
+    }
+    if (auth?.passphrase && text.includes(auth.passphrase)) {
+      text = text.split(auth.passphrase).join('[redacted]');
+    }
+    return text;
+  }
+
   async _loadPrivateKey() {
     const auth = this.cfg.auth;
     if (!auth || auth.type !== 'key' || !auth.privateKeyPath) return undefined;
-    return readFile(expandHome(auth.privateKeyPath));
+    try {
+      return await readFile(expandHome(auth.privateKeyPath));
+    } catch (err) {
+      const code = err && err.code ? String(err.code) : 'IO_ERROR';
+      throw new SshError({
+        hostId: this.id,
+        stage: 'auth-key',
+        message: 'failed to read configured private key (' + code + ')',
+        cause: err,
+      });
+    }
   }
 
   async _readKnownHosts() {
@@ -332,8 +361,14 @@ export class SshConn {
         }),
       };
       const auth = this.cfg.auth;
-      if (auth?.type === 'password') opts.password = auth.password;
-      else if (privateKey) opts.privateKey = privateKey;
+      if (auth?.type === 'password') {
+        opts.password = auth.password;
+      } else if (privateKey) {
+        opts.privateKey = privateKey;
+        if (typeof auth?.passphrase === 'string' && auth.passphrase.length > 0) {
+          opts.passphrase = auth.passphrase;
+        }
+      }
       if (process.env.SSH_AUTH_SOCK) opts.agent = process.env.SSH_AUTH_SOCK; // agent auth fallback
       await new Promise((resolve, reject) => {
         let settled = false;
@@ -350,7 +385,7 @@ export class SshConn {
           reject(new SshError({
             hostId: this.id,
             stage: vErr ? vErr.stage : 'connect',
-            message: vErr ? vErr.message : err.message,
+            message: vErr ? vErr.message : this._sanitizeAuthMessage(err.message),
             cause: err,
             ...(vErr ? {
               host: vErr.host, port: vErr.port, fingerprint: vErr.fingerprint,
@@ -358,7 +393,20 @@ export class SshConn {
             } : {}),
           }));
         });
-        client.connect(opts);
+        try {
+          client.connect(opts);
+        } catch (err) {
+          if (settled) return;
+          settled = true;
+          const rawMsg = this._sanitizeAuthMessage(err?.message ?? String(err));
+          const isKeyErr = /privateKey|passphrase|Encrypted private|decrypt|Unsupported key/i.test(rawMsg);
+          reject(new SshError({
+            hostId: this.id,
+            stage: isKeyErr ? 'auth-key' : 'connect',
+            message: rawMsg,
+            cause: err,
+          }));
+        }
       });
       if (this.verifyError) { await this._close(); throw this.verifyError; }
       // Detect remote-initiated or keepalive-driven disconnects. ssh2 emits 'close'
@@ -549,6 +597,38 @@ export class SshConn {
   async dispose() { await this._close(); }
 }
 
+/** Format a numeric POSIX st_mode into a 10-character symbolic permission string (e.g. drwxr-xr-x). */
+export function formatPosixMode(mode, type) {
+  if (typeof mode !== 'number' || !Number.isFinite(mode)) return '';
+  const ft = mode & 0o170000;
+  let lead = '-';
+  if (ft === 0o040000 || type === 'dir') lead = 'd';
+  else if (ft === 0o120000 || type === 'link') lead = 'l';
+  else if (ft === 0o020000) lead = 'c';
+  else if (ft === 0o060000) lead = 'b';
+  else if (ft === 0o010000) lead = 'p';
+  else if (ft === 0o140000) lead = 's';
+  const bit = (mask, ch) => ((mode & mask) ? ch : '-');
+  const uExec = (mode & 0o4000) ? ((mode & 0o0100) ? 's' : 'S') : bit(0o0100, 'x');
+  const gExec = (mode & 0o2000) ? ((mode & 0o0010) ? 's' : 'S') : bit(0o0010, 'x');
+  const oExec = (mode & 0o1000) ? ((mode & 0o0001) ? 't' : 'T') : bit(0o0001, 'x');
+  return lead
+    + bit(0o0400, 'r') + bit(0o0200, 'w') + uExec
+    + bit(0o0040, 'r') + bit(0o0020, 'w') + gExec
+    + bit(0o0004, 'r') + bit(0o0002, 'w') + oExec;
+}
+
+/** Parse POSIX `ls -l`-style SFTP longname to extract permissions, owner, and group. */
+export function parseSftpLongname(longname) {
+  if (typeof longname !== 'string') return {};
+  const trimmed = longname.trim();
+  if (!trimmed) return {};
+  // Link count can be numeric or '?' on minimal SFTP servers (e.g. Dropbear).
+  const m = /^([\-dlcbps][rwxstST\-]{9}[.+@]?)\s+\S+\s+(\S+)\s+(\S+)\s+/.exec(trimmed);
+  if (!m) return {};
+  return { permissions: m[1], owner: m[2], group: m[3] };
+}
+
 // Minimal SFTP wrapper over the ssh2 SFTPWrapper: readText/listDir plus raw-handle file IO.
 export class SftpWrapper {
   constructor(conn, sftp) {
@@ -571,9 +651,13 @@ export class SftpWrapper {
       this.sftp.readdir(p, (err, list) => {
         if (err) return reject(this._wrap(err, 'sftp-readdir', p));
         resolve(list.map((e) => {
-          const a = e.attrs;
+          const a = e.attrs || {};
           const type = typeof a.isDirectory === 'function' ? (a.isDirectory() ? 'dir' : a.isFile() ? 'file' : a.isSymbolicLink() ? 'link' : 'other') : 'other';
-          return { name: e.filename, type, size: a.size, mtime: a.mtime };
+          const parsed = parseSftpLongname(e.longname);
+          const permissions = parsed.permissions || formatPosixMode(a.mode, type);
+          const owner = parsed.owner || (a.uid !== undefined && a.uid !== null ? String(a.uid) : '');
+          const group = parsed.group || (a.gid !== undefined && a.gid !== null ? String(a.gid) : '');
+          return { name: e.filename, type, size: a.size, mtime: a.mtime, permissions, owner, group };
         }));
       });
     });
@@ -666,10 +750,11 @@ export class SftpWrapper {
   }
 
   // Atomic write: temp file in the same directory (owner-only) -> rename publish; temp cleaned up on failure.
+  // Remote SFTP paths always use POSIX separators regardless of the local host OS.
   writeFileAtomic(p, data) {
-    const dir = path.dirname(p);
-    const base = path.basename(p);
-    const tmp = path.join(dir, '.dsh-tmp-' + base + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+    const dir = path.posix.dirname(p);
+    const base = path.posix.basename(p);
+    const tmp = path.posix.join(dir, '.dsh-tmp-' + base + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
     return new Promise((resolve, reject) => {
       this.sftp.writeFile(tmp, data, (err) => {
         if (err) return reject(this._wrap(err, 'sftp-write', tmp));
@@ -770,10 +855,17 @@ export class SshPool {
   async testConnection(cfg) {
     const conn = new SshConn({ ...cfg, connectTimeoutMs: cfg.connectTimeoutMs ?? 6_000 });
     try {
+      const connectStart = performance.now();
       await conn.connect();
+      const connectMs = Math.max(0, Math.round(performance.now() - connectStart));
+      const execStart = performance.now();
       const r = await conn.exec('echo ok', { timeoutMs: 5_000 });
+      const execMs = Math.max(0, Math.round(performance.now() - execStart));
+      const latencyMs = execMs > 0 ? execMs : connectMs;
       const ok = r.code === 0;
-      return ok ? { ok, banner: r.stdout.trim() } : { ok, error: 'exit ' + r.code + ': ' + r.stderr.trim() };
+      return ok
+        ? { ok, banner: r.stdout.trim(), latencyMs, connectMs }
+        : { ok, error: 'exit ' + r.code + ': ' + r.stderr.trim(), latencyMs, connectMs };
     } catch (err) {
       // On unknown (TOFU), return the structured fields (same as the SshError thrown by
       // verifyHostKey) so the frontend dialog can show the fingerprint and call

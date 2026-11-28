@@ -112,10 +112,10 @@ test('missing official tool → clear error (e.g. win32 tool-bash disabled)', as
   );
 });
 
-test('registered tool set = exactly the seven tools (bash/read/write/edit/read_image/glob/grep)', () => {
+test('registered tool set = all eight routed tools (bash/read/write/edit/read_image/glob/grep/working_directory)', () => {
   const ctx = makeCtx({});
   apply(ctx);
-  assert.deepEqual([...ctx._registered.keys()].sort(), ['bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'write']);
+  assert.deepEqual([...ctx._registered.keys()].sort(), ['bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'working_directory', 'write']);
 });
 
 test('sandbox escalation fields advertised only when a confining backend is mounted', () => {

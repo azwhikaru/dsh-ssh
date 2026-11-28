@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH Remote Workspace",
+    "description": "Connect to remote machines over SSH — adopt a remote folder as a workspace or connect directly in bare SSH mode."
+  }
+}

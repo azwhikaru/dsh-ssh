@@ -5,9 +5,8 @@
 //   A. ssh-core primitives (exec / SFTP / reconnect / concurrency)
 //   B. tools.js remote branches (bash/read/write/edit/read_image with real SshPool + minimal mock ctx)
 //   C. compatibility matrix data (environment collection)
-// Output: this suite + .agents/notes/research/2026-08-20-compat-matrix.md (sourced from this suite's output).
 //
-// Hard constraints (consistent with agents.md):
+// Hard constraints (consistent with AGENTS.md):
 //   * read-only on existing code (imports resolve to latest at runtime, no file modifications);
 //   * do not write ~/.dsh/settings.yaml (in-memory config only);
 //   * do not touch user ~/.ssh/known_hosts (verification file is fixed at /tmp/dsh-ssh-test-known_hosts;

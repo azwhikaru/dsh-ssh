@@ -9,7 +9,8 @@ import {
   assertContributionShape, allClientCodecsStrict,
   TEST_CONNECTION_ENDPOINT, LIST_HOSTS_ENDPOINT, SAVE_HOST_ENDPOINT, DELETE_HOST_ENDPOINT,
   LIST_REMOTE_DIR_ENDPOINT, STAT_REMOTE_ENDPOINT, RESOLVE_REMOTE_HOME_ENDPOINT, CREATE_PLACEHOLDER_ENDPOINT,
-  TRUST_HOST_KEY_ENDPOINT,
+  TRUST_HOST_KEY_ENDPOINT, CREATE_BARE_PLACEHOLDER_ENDPOINT, CONNECT_BARE_QUICK_ENDPOINT,
+  PICK_PRIVATE_KEY_FILE_ENDPOINT,
   REMOTE_PACKAGE, REMOTE_SERVICE, REMOTE_NAMESPACE,
 } from '../lib/typert-contribution.js';
 
@@ -32,9 +33,12 @@ test('endpoint identity is stable and shared', () => {
   assert.equal(RESOLVE_REMOTE_HOME_ENDPOINT, 'ssh/resolveRemoteHome');
   assert.equal(CREATE_PLACEHOLDER_ENDPOINT, 'ssh/createPlaceholder');
   assert.equal(TRUST_HOST_KEY_ENDPOINT, 'ssh/trustHostKey');
-  assert.equal(HOST_TYPERT_CONTRIBUTION.invocations.length, 9);
-  assert.equal(CLIENT_TYPERT_REMOTE.descriptors.length, 9);
-  for (let i = 0; i < 9; i++) {
+  assert.equal(CREATE_BARE_PLACEHOLDER_ENDPOINT, 'ssh/createBarePlaceholder');
+  assert.equal(CONNECT_BARE_QUICK_ENDPOINT, 'ssh/connectBareQuick');
+  assert.equal(PICK_PRIVATE_KEY_FILE_ENDPOINT, 'ssh/pickPrivateKeyFile');
+  assert.equal(HOST_TYPERT_CONTRIBUTION.invocations.length, 12);
+  assert.equal(CLIENT_TYPERT_REMOTE.descriptors.length, 12);
+  for (let i = 0; i < 12; i++) {
     const host = HOST_TYPERT_CONTRIBUTION.invocations[i];
     const client = CLIENT_TYPERT_REMOTE.descriptors[i];
     assert.equal(host.namespace + '/' + host.method, client.namespace + '/' + client.method);
@@ -65,8 +69,11 @@ test('CRUD wire args: listHosts has none; saveHost/deleteHost carry id (+patch) 
   assertWires(STAT_REMOTE_ENDPOINT, ['hostId', 'path']);
   assertWires(RESOLVE_REMOTE_HOME_ENDPOINT, ['hostId']);
   assertWires(CREATE_PLACEHOLDER_ENDPOINT, ['hostId', 'remotePath']);
-  // trustHostKey positions hostId, rawKeyBase64, fingerprint (raw key the user confirmed).
-  assertWires(TRUST_HOST_KEY_ENDPOINT, ['hostId', 'rawKeyBase64', 'fingerprint']);
+  // trustHostKey positions hostId, rawKeyBase64, fingerprint, optional target (for unsaved hosts).
+  assertWires(TRUST_HOST_KEY_ENDPOINT, ['hostId', 'rawKeyBase64', 'fingerprint', 'target']);
+  assertWires(CREATE_BARE_PLACEHOLDER_ENDPOINT, ['hostId']);
+  assertWires(CONNECT_BARE_QUICK_ENDPOINT, ['cfg', 'saveHost']);
+  assertWires(PICK_PRIVATE_KEY_FILE_ENDPOINT, ['options']);
 });
 
 test('host descriptors use src-json codecs (no bundle validation)', () => {

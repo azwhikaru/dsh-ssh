@@ -1,16 +1,19 @@
 {
   "name": "@dsh-ssh/dsh-ssh",
-  "version": "0.1.3",
-  "description": "SSH remote workspace for DeepSeek Harness: ssh2 connection pool, host settings, and routed bash/fs/search tools",
+  "version": "0.2.0",
+  "description": "SSH remote workspace and direct SSH mode for DeepSeek Harness: ssh2 connection pool, host settings, and routed bash/fs/search/working_directory tools",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=18"
   },
   "main": "index.js",
+  "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./tools": "./tools.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
     "./src/*": "./src/*",
     "./lib/*": "./lib/*",
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -21,6 +24,8 @@
     "tools.js",
     "client.js",
     "cordis.patch.yml",
+    "icon.svg",
+    "locale",
     "src",
     "lib",
     "tools"
@@ -29,9 +34,6 @@
     "type": "git",
     "url": "git+https://github.com/dsh-ssh/dsh-ssh.git"
   },
-  "publishConfig": {
-    "access": "public"
-  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -39,21 +41,23 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-ui-primitives"
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-gateway"
       ]
     }
   },
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-fs": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-sandbox": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-settings": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-shell": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6",
-    "@deepseek-ai/dsh-typert-protocol": "^0.1.0-rc.6",
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-fs": "*",
+    "@deepseek-ai/dsh-sandbox": "*",
+    "@deepseek-ai/dsh-shell": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/schemastery": "*"
   },
   "dependencies": {
     "diff": "^9.0.0",

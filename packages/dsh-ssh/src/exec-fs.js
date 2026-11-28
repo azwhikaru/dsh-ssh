@@ -162,28 +162,111 @@ export class ExecFs {
     await this._exec('rmdir ' + shellQuoteSingle(p), 'rmdir', p);
   }
 
-  // List directory: find -printf machine-readable (type/size/mtime/name separated by '\t');
-  // ordering matches upper-layer remote.js (which sorts: directories first, then name).
+  // List directory with full metadata (type, permissions, owner, group, size, mtime, name).
+  // Prefers GNU `find -printf` for machine-readable output and falls back to `ls -la`
+  // on minimal POSIX systems (e.g. BusyBox/Alpine) whose `find` lacks `-printf`.
   async listDir(p) {
     const cmd = 'find ' + shellQuoteSingle(p)
-      + " -mindepth 1 -maxdepth 1 -printf '%y\t%s\t%T@\t%f\n' 2>/dev/null";
-    const r = await this._exec(cmd, 'readdir', p);
+      + " -mindepth 1 -maxdepth 1 -printf '%y\t%M\t%u\t%g\t%s\t%T@\t%f\n' 2>/dev/null";
+    const r = await this.conn.exec(cmd, { timeoutMs: this.timeoutMs });
+    if (r.code === 0) {
+      const entries = [];
+      for (const line of r.stdout.split('\n')) {
+        if (!line) continue;
+        const cols = line.split('\t');
+        if (cols.length >= 7) {
+          const [y, permissions, owner, group, sizeStr, mtimeStr, ...nameParts] = cols;
+          const name = nameParts.join('\t');
+          const type = y === 'd' ? 'dir' : y === 'f' ? 'file' : y === 'l' ? 'link' : 'other';
+          const mtime = Number(mtimeStr);
+          entries.push({
+            name,
+            type,
+            size: Number(sizeStr),
+            mtime: Number.isFinite(mtime) ? Math.trunc(mtime) : undefined,
+            permissions: permissions || '',
+            owner: owner || '',
+            group: group || '',
+          });
+        } else if (cols.length >= 4) {
+          const [y, sizeStr, mtimeStr, ...nameParts] = cols;
+          const name = nameParts.join('\t');
+          const type = y === 'd' ? 'dir' : y === 'f' ? 'file' : y === 'l' ? 'link' : 'other';
+          const mtime = Number(mtimeStr);
+          entries.push({
+            name,
+            type,
+            size: Number(sizeStr),
+            mtime: Number.isFinite(mtime) ? Math.trunc(mtime) : undefined,
+            permissions: '',
+            owner: '',
+            group: '',
+          });
+        }
+      }
+      return entries;
+    }
+
+    // Fallback for BusyBox/BSD `find` without `-printf`: parse `LC_ALL=C ls -la`.
+    const lsCmd = 'LC_ALL=C ls -la --full-time ' + shellQuoteSingle(p)
+      + ' 2>/dev/null || LC_ALL=C ls -la ' + shellQuoteSingle(p);
+    const lsRes = await this._exec(lsCmd, 'readdir', p);
     const entries = [];
-    for (const line of r.stdout.split('\n')) {
-      if (!line) continue;
-      const idx1 = line.indexOf('\t');
-      if (idx1 < 0) continue;
-      const y = line.slice(0, idx1);
-      const rest = line.slice(idx1 + 1);
-      const idx2 = rest.indexOf('\t');
-      const idx3 = rest.indexOf('\t', idx2 + 1);
-      if (idx2 < 0 || idx3 < 0) continue; // missing columns (extreme names) -> drop the line (documented limitation)
-      const sizeStr = rest.slice(0, idx2);
-      const mtimeStr = rest.slice(idx2 + 1, idx3);
-      const name = rest.slice(idx3 + 1);
-      const type = y === 'd' ? 'dir' : y === 'f' ? 'file' : y === 'l' ? 'link' : 'other';
-      const mtime = Number(mtimeStr);
-      entries.push({ name, type, size: Number(sizeStr), mtime: Number.isFinite(mtime) ? Math.trunc(mtime) : undefined });
+    for (const rawLine of lsRes.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('total ')) continue;
+      // Full-time: drwxr-xr-x 2 root root 4096 2026-11-28 10:15:00 +0000 name
+      let m = /^([\-dlcbps][rwxstST\-]{9}[.+@]?)\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s+[+\-]\d{4})?)\s+(.+)$/.exec(line);
+      let permissions, owner, group, size, mtime, name;
+      if (m) {
+        permissions = m[1];
+        owner = m[2];
+        group = m[3];
+        size = Number(m[4]);
+        const iso = m[5]
+          .replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T')
+          .replace(/\s+([+\-]\d{2})(\d{2})$/, '$1:$2')
+          .replace(/\s+([+\-]\d{2}:\d{2}|Z)$/, '$1');
+        const ts = Date.parse(iso);
+        mtime = Number.isFinite(ts) ? Math.trunc(ts / 1000) : undefined;
+        name = m[6];
+      } else {
+        // Standard ls -la: drwxr-xr-x 2 root root 4096 Nov 28 10:15 name  OR  Dec 23  2025 name
+        m = /^([\-dlcbps][rwxstST\-]{9}[.+@]?)\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4}|\d{1,2}:\d{2})\s+(.+)$/.exec(line);
+        if (!m) continue;
+        permissions = m[1];
+        owner = m[2];
+        group = m[3];
+        size = Number(m[4]);
+        const months = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+        const mon = months[m[5]];
+        const day = Number(m[6]);
+        const third = m[7];
+        if (mon !== undefined && Number.isFinite(day)) {
+          const now = new Date();
+          let dt;
+          if (third.includes(':')) {
+            const [hh, mm] = third.split(':').map(Number);
+            let yr = now.getFullYear();
+            dt = new Date(yr, mon, day, hh, mm, 0);
+            if (dt.getTime() > now.getTime() + 48 * 3600 * 1000) dt = new Date(yr - 1, mon, day, hh, mm, 0);
+          } else {
+            dt = new Date(Number(third), mon, day, 0, 0, 0);
+          }
+          mtime = Number.isFinite(dt.getTime()) ? Math.trunc(dt.getTime() / 1000) : undefined;
+        } else {
+          mtime = undefined;
+        }
+        name = m[8];
+      }
+      const lead = permissions.charAt(0);
+      if (lead === 'l') {
+        const arrow = name.indexOf(' -> ');
+        if (arrow !== -1) name = name.slice(0, arrow);
+      }
+      if (name === '.' || name === '..') continue;
+      const type = lead === 'd' ? 'dir' : lead === '-' ? 'file' : lead === 'l' ? 'link' : 'other';
+      entries.push({ name, type, size: Number.isFinite(size) ? size : undefined, mtime, permissions, owner, group });
     }
     return entries;
   }

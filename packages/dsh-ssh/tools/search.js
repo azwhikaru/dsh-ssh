@@ -1,8 +1,7 @@
-// @dsh-ssh/dsh-ssh — search tools (glob/grep) extracted from tools.js via mechanical slice
-// Provides searchErrorFor + buildSearchCaps + createGlobTool/createGrepTool for buildRoutedToolDefinitions.
-// Plain JS/ESM, no build step.
+// @dsh-ssh/dsh-ssh — routed search tools (glob / grep) for remote SSH sessions.
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { routeByCwd, resolveRemotePath } from '../src/router.js';
+import { resolveSessionRemoteCwd } from '../src/remote-cwd.js';
 import { SshError } from '../src/ssh-core.js';
 import {
   GLOB_MAX_RESULTS, GREP_MAX_LINE_BYTES, GREP_MAX_MATCHES, RAW_OUTPUT_MAX_BYTES, SEARCH_META_MAX_BYTES,
@@ -12,6 +11,7 @@ import {
   presentGlobCall, presentGlobResult, presentGrepCall, presentGrepResult, renderGlobPaths,
   retainGrepMatches, rgGlobToRegExp, toWorkdirRelative,
 } from '../src/search.js';
+
 function toolErrorText(err, hostId, extra) {
   const stage = err && err.stage ? ' (' + err.stage + ')' : '';
   const msg = err && err.message ? err.message : String(err);
@@ -28,7 +28,6 @@ export function searchErrorFor(err, hostId, toolName, cmd) {
   return new Error(toolErrorText(err, hostId, 'command: ' + cmd));
 }
 
-// searchCaps verbatim from tools.js:532-540 wrapped as factory
 export function buildSearchCaps(config = {}) {
   return {
     sampleOverCapGlobResults: config.sampleOverCapGlobResults ?? false,
@@ -40,20 +39,26 @@ export function buildSearchCaps(config = {}) {
     timeoutMs: config.searchTimeoutMs ?? SEARCH_TIMEOUT_MS,
   };
 }
+
 export function createGlobTool({ ctx, searchCaps, delegateLocal, acquireRemote, abortIfSignalled }) {
   return defineTool({
     name: 'glob',
     description: `Find files whose paths match a glob pattern. Returns matching file paths — never directories — including hidden and ignored files (VCS metadata directories are excluded). Up to ${searchCaps.maxResults} paths come back in modification-time order; a larger result keeps the first ${searchCaps.maxResults} in modification-time order and says so (remote workspaces cannot spill the complete list; narrow the pattern or path to see more). This tool does not enumerate directory entries.`,
     parameters: {
       pattern: { type: 'string', required: true, description: 'Glob pattern to match file paths against (e.g. "**/*.ts", "src/**/*.test.js"). A pattern with no "/" matches the basename at any depth, so "*" and "*.ts" both search the whole tree; include a separator to anchor the depth.' },
-      path: { type: 'string', description: 'Directory to search in. Defaults to the session workspace; a relative path resolves against it.' },
+      path: { type: 'string', description: 'Directory to search in. Defaults to the current working directory; a relative path resolves against it.' },
     },
     timeoutMs: searchCaps.timeoutMs,
+    isConcurrencySafe: () => true,
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: {
-        root: { type: 'string', required: true },
-        paths: { type: 'array', required: true, items: { type: 'string' } },
-      } },
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          root: { type: 'string', required: true },
+          paths: { type: 'array', required: true, items: { type: 'string' } },
+        },
+      },
       render: (_args, value) => [{ type: 'text', text: renderGlobPaths(value.paths, searchCaps.maxResults) }],
       presentationMeta: (_args, value) => {
         const page = globCardPage(value.paths, searchCaps.maxResults);
@@ -67,18 +72,20 @@ export function createGlobTool({ ctx, searchCaps, delegateLocal, acquireRemote, 
       if (route.kind === 'local') return delegateLocal('glob', args, exec);
       abortIfSignalled(exec);
       const { pool, conn } = await acquireRemote(ctx, route.hostId);
-      const root = input.path === undefined ? route.remoteCwd : resolveRemotePath(input.path, route.remoteCwd, cwd);
-      const cmd = buildRemoteGlobCommand(root, input.pattern);
-      const matcher = rgGlobToRegExp(input.pattern);
+      let cmd = '';
       try {
+        const baseRemoteCwd = await resolveSessionRemoteCwd(exec.agent, route, conn);
+        const root = input.path === undefined ? baseRemoteCwd : resolveRemotePath(input.path, baseRemoteCwd, cwd);
+        cmd = buildRemoteGlobCommand(root, input.pattern);
+        const matcher = rgGlobToRegExp(input.pattern);
         const r = await conn.exec(cmd, { timeoutMs: searchCaps.timeoutMs, maxStdoutBytes: searchCaps.rawOutputMaxBytes });
         if (r.code !== 0) throw new SearchError('glob search failed on remote (exit ' + r.code + ', host ' + route.hostId + ')' + (r.stderr.trim() ? ': ' + r.stderr.trim().slice(0, 400) : ''), 'SEARCH_FAILED');
         const paths = [];
         for (const entry of parseGlobOutput(r.stdout)) {
-          const display = toWorkdirRelative(entry.path, route.remoteCwd);
+          const display = toWorkdirRelative(entry.path, baseRemoteCwd);
           if (matcher.test(display)) paths.push(display);
         }
-        return { root: input.path === undefined ? '.' : toWorkdirRelative(root, route.remoteCwd), paths };
+        return { root: input.path === undefined ? '.' : toWorkdirRelative(root, baseRemoteCwd), paths };
       } catch (err) {
         throw searchErrorFor(err, route.hostId, 'glob', cmd);
       } finally {
@@ -96,20 +103,31 @@ export function createGrepTool({ ctx, searchCaps, delegateLocal, acquireRemote, 
     description: `Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns the first ${searchCaps.maxMatches} matches inline; a capped result keeps the head inline and says so (remote workspaces cannot save the complete match list; narrow pattern, path, or include to see more). Use read on a matched file for surrounding context.`,
     parameters: {
       pattern: { type: 'string', required: true, description: 'Regular expression to search for (ripgrep syntax).' },
-      path: { type: 'string', description: 'File or directory to search. Defaults to the session workspace; a relative path resolves against it.' },
+      path: { type: 'string', description: 'File or directory to search. Defaults to the current working directory; a relative path resolves against it.' },
       include: { type: 'string', description: 'One glob filter for which files to search (e.g. "*.ts", "*.{js,jsx}"). Not a list; negation is not supported.' },
     },
     timeoutMs: searchCaps.timeoutMs,
+    isConcurrencySafe: () => true,
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { matches: {
-        type: 'array', required: true, items: {
-          type: 'object', additionalProperties: false, properties: {
-            path: { type: 'string', required: true },
-            lineNumber: { type: 'integer', required: true },
-            line: { type: 'string', required: true },
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          matches: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                path: { type: 'string', required: true },
+                lineNumber: { type: 'integer', required: true },
+                line: { type: 'string', required: true },
+              },
+            },
           },
         },
-      } } },
+      },
       render: (_args, value) => [{ type: 'text', text: formatRetainedGrep(retainGrepMatches(value.matches, searchCaps.maxMatches, searchCaps.maxLineBytes)) }],
       presentationMeta: (_args, value) => grepSearchMeta(retainGrepMatches(value.matches, searchCaps.maxMatches, searchCaps.maxLineBytes), searchCaps.maxMetaBytes),
     },
@@ -120,9 +138,11 @@ export function createGrepTool({ ctx, searchCaps, delegateLocal, acquireRemote, 
       if (route.kind === 'local') return delegateLocal('grep', args, exec);
       abortIfSignalled(exec);
       const { pool, conn } = await acquireRemote(ctx, route.hostId);
-      const root = input.path === undefined ? route.remoteCwd : resolveRemotePath(input.path, route.remoteCwd, cwd);
-      const cmd = buildRemoteGrepCommand(root, input.pattern, input.include);
+      let cmd = '';
       try {
+        const baseRemoteCwd = await resolveSessionRemoteCwd(exec.agent, route, conn);
+        const root = input.path === undefined ? baseRemoteCwd : resolveRemotePath(input.path, baseRemoteCwd, cwd);
+        cmd = buildRemoteGrepCommand(root, input.pattern, input.include);
         const r = await conn.exec(cmd, { timeoutMs: searchCaps.timeoutMs, maxStdoutBytes: searchCaps.rawOutputMaxBytes });
         if (r.code === 2) {
           const stderr = r.stderr.trim();
@@ -132,7 +152,7 @@ export function createGrepTool({ ctx, searchCaps, delegateLocal, acquireRemote, 
         if (r.code !== 0 && r.code !== 1) throw new SearchError('grep search failed on remote (exit ' + r.code + ', host ' + route.hostId + ')' + (r.stderr.trim() ? ': ' + r.stderr.trim().slice(0, 400) : ''), 'SEARCH_FAILED');
         const matches = [];
         for (const match of parseGrepOutput(r.stdout)) {
-          matches.push({ path: toWorkdirRelative(match.path, route.remoteCwd), lineNumber: match.lineNumber, line: match.line });
+          matches.push({ path: toWorkdirRelative(match.path, baseRemoteCwd), lineNumber: match.lineNumber, line: match.line });
         }
         return { matches };
       } catch (err) {
@@ -145,4 +165,3 @@ export function createGrepTool({ ctx, searchCaps, delegateLocal, acquireRemote, 
     presentResult: presentGrepResult,
   });
 }
-

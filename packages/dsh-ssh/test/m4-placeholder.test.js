@@ -34,7 +34,7 @@ test('createPlaceholderDir: generates localPath with reversible mapRemoteToLocal
   assert.equal(result.hostId, 'h1');
   assert.equal(result.remotePath, '/data/work');
   // Encoding reuse: localPath can be decoded back to the remote path (required for host tool routing reversibility)
-  assert.deepEqual(mapLocalToRemote(result.localPath, ENV), { hostId: 'h1', remotePath: '/data/work' });
+  assert.deepEqual(mapLocalToRemote(result.localPath, ENV), { hostId: 'h1', remotePath: '/data/work', mode: 'workspace' });
   // mkdir recursive succeeds even when parents are missing
   assert.equal(fsImpl.mkdirs.length, 1);
   assert.equal(fsImpl.mkdirs[0].p, expected);
@@ -119,7 +119,7 @@ test('createPlaceholderDir: real directory on disk (tmp isolated, DSH_HOME=/tmp/
   assert.equal(fs.realpathSync(result.localPath), canonical, 'placeholder must be a real (non-symlink) directory');
   const st = fs.statSync(result.localPath);
   assert.equal(st.isDirectory(), true);
-  assert.deepEqual(mapLocalToRemote(result.localPath, env), { hostId: 'h1', remotePath: '/中文/目录 😀' });
+  assert.deepEqual(mapLocalToRemote(result.localPath, env), { hostId: 'h1', remotePath: '/中文/目录 😀', mode: 'workspace' });
   // Idempotent (second run on real fs)
   const again = await createPlaceholderDir({ hostId: 'h1', remotePath: '/中文/目录 😀', env });
   assert.deepEqual(again, result);

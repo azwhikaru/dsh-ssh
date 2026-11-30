@@ -14,7 +14,7 @@
 //   * on the remote, only touch self-created dirs under /tmp and clean up on exit;
 //   * do not start any DSH service processes; do not modify the DSH core checkout.
 //
-// Usage:   cd packages/dsh-ssh && node scripts/functional-live-test.mjs
+// Usage:   node scripts/functional-live-test.mjs
 // PREREQ: reachable test remote (defaults + DSH_SSH_TEST_* overrides in test/live-config.mjs).
 // Switch machines by exporting the DSH_SSH_TEST_* vars; touches only /tmp/dsh-ssh-* on the remote.
 // Env:   DSH_SSH_TEST_KEY_PATH (default ~/.ssh/id_ed25519)

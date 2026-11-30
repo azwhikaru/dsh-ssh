@@ -1,4 +1,4 @@
-// @dsh-ssh/dsh-ssh — pure-model unit tests. Run: node --test 'packages/dsh-ssh/test/*.test.js'
+// @dsh-ssh/dsh-ssh — pure-model unit tests. Run: node --test test/*.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

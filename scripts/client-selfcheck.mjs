@@ -1,8 +1,8 @@
-// Static self-check for packages/dsh-ssh/client.js (run from repo root; no network needed).
+// Static self-check for client.js (no network needed).
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-const code = readFileSync('packages/dsh-ssh/client.js', 'utf8');
+const code = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 
 const element = (type, props, ...children) => ({ type, props, children });
 const reactStub = {

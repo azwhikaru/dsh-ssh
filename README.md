@@ -15,15 +15,15 @@ DeepSeek Harness 的 SSH 插件。通过远端 `sshd`（exec + SFTP，远端零�
 
 ## 安装
 
-CLI（本地路径或 Git 仓库）：
+CLI（GitHub 或本地路径）：
 
 ```bash
-dsh plugin --profile web add <本地 packages/dsh-ssh 路径>
-# 或从 Git 安装
-dsh plugin --profile web add github:dsh-ssh/dsh-ssh#path:packages/dsh-ssh
+dsh plugin --profile web add https://github.com/azwhikaru/dsh-ssh
+# 或本地路径
+dsh plugin --profile web add <本地仓库路径>
 ```
 
-桌面版：在「插件 → 添加插件 → 安装第三方插件」中输入本地 `packages/dsh-ssh` 目录路径或 Git 仓库地址。
+桌面版：在「插件 → 添加插件 → 安装第三方插件」中输入 `https://github.com/azwhikaru/dsh-ssh` 或本地仓库目录路径。
 
 卸载：
 

@@ -20,34 +20,31 @@ DeepSeek Harness SSH 插件开发规范与约束。架构与实现细节见 [CON
 ## 3. 目录结构
 
 ```
-dsh-ssh/
-├── AGENTS.md
+dsh-ssh/                             # @dsh-ssh/dsh-ssh（plain ESM，无构建）
+├── AGENTS.md / CONTRIBUTING.md
 ├── README.md / README.en.md
-├── CONTRIBUTING.md
-├── .github/workflows/ci.yml
-└── packages/dsh-ssh/                # @dsh-ssh/dsh-ssh（plain ESM，无构建）
-    ├── index.js / tools.js / client.js
-    ├── cordis.patch.yml / icon.svg / locale/
-    ├── tools/                       # bash.js / fs.js / search.js / working-directory.js
-    ├── src/                         # exec-fs / file-picker / placeholder / policy / remote-cwd / remote-jobs / remote / router / search / settings / ssh-core
-    ├── lib/                         # hosts-model.js / typert-contribution.js
-    ├── scripts/                     # 自检与真机验证脚本
-    ├── test/                        # 单测 + live-config.mjs
-    └── README.md
+├── package.json / cordis.patch.yml / icon.svg
+├── index.js / tools.js / client.js
+├── locale/                          # en.json / zh.json
+├── tools/                           # bash.js / fs.js / search.js / working-directory.js
+├── src/                             # exec-fs / file-picker / placeholder / policy / remote-cwd / remote-jobs / remote / router / search / settings / ssh-core
+├── lib/                             # hosts-model.js / typert-contribution.js
+├── scripts/                         # 自检与真机验证脚本
+└── test/                            # 单测 + live-config.mjs
 ```
 
 ## 4. 常用命令
 
 ```bash
 pnpm install
-cd packages/dsh-ssh && node --test test/*.test.js       # 单元测试（fail=0）
-node packages/dsh-ssh/scripts/client-selfcheck.mjs      # 客户端静态自检
+node --test test/*.test.js           # 单元测试（fail=0）
+node scripts/client-selfcheck.mjs    # 客户端静态自检
 ```
 
 隔离 profile 安装与检查：
 
 ```bash
-dsh plugin --profile dsh-ssh-dev add <本地 packages/dsh-ssh 路径>
+dsh plugin --profile dsh-ssh-dev add <本地仓库路径>
 dsh plugin --profile dsh-ssh-dev remove @dsh-ssh/dsh-ssh
 dsh --profile dsh-ssh-dev --dump-config
 ```

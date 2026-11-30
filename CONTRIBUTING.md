@@ -4,7 +4,7 @@
 
 ## 架构设计
 
-插件位于 `packages/dsh-ssh`（plain ESM，无构建步骤），纯附加于 DSH 公开契约：
+仓库本身即为 `@dsh-ssh/dsh-ssh` 插件包（plain ESM，无构建步骤），纯附加于 DSH 公开契约：
 
 ```
 DSH Host（本地）
@@ -55,20 +55,18 @@ DSH Client（Web / Desktop）
 
 ```bash
 pnpm install
-dsh plugin --profile dsh-ssh-dev add <本地 packages/dsh-ssh 路径>
+dsh plugin --profile dsh-ssh-dev add <本地仓库路径>
 dsh --profile dsh-ssh-dev --dump-config
 ```
 
-桌面版在「插件 → 添加插件 → 安装第三方插件」填入本地 `packages/dsh-ssh` 绝对路径即以 `link:` 挂载；修改宿主 JS 后需彻底退出并重启桌面版。
+桌面版在「插件 → 添加插件 → 安装第三方插件」填入本地仓库绝对路径或 `https://github.com/azwhikaru/dsh-ssh`；修改宿主 JS 后需彻底退出并重启桌面版。
 
 ## 测试与检查
 
 ```bash
-cd packages/dsh-ssh && node --test test/*.test.js       # 单元测试（需 fail=0）
-node packages/dsh-ssh/scripts/client-selfcheck.mjs      # 客户端静态自检
+node --test test/*.test.js           # 单元测试（需 fail=0）
+node scripts/client-selfcheck.mjs    # 客户端静态自检
 ```
-
-CI（`.github/workflows/ci.yml`）执行与上述一致的检查门槛。
 
 ### 真机测试配置（`test/live-config.mjs`）
 
@@ -84,7 +82,7 @@ CI（`.github/workflows/ci.yml`）执行与上述一致的检查门槛。
 | `DSH_SSH_TEST_REMOTE_ROOT` | `/tmp/dsh-ssh-test-root` | 远端测试根目录 |
 | `DSH_SSH_TEST_REMOTE_WORKSPACE` | `/tmp/dsh-ssh-remote-workspace` | E2E 远端工作区 |
 
-### 脚本清单（`packages/dsh-ssh/scripts/`）
+### 脚本清单（`scripts/`）
 
 | 脚本 | 用途 |
 |---|---|

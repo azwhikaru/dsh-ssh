@@ -15,15 +15,15 @@ SSH plugin for DeepSeek Harness. Uses remote `sshd` (exec + SFTP, zero remote in
 
 ## Install
 
-CLI (local path or Git):
+CLI (GitHub or local path):
 
 ```bash
-dsh plugin --profile web add <local path to packages/dsh-ssh>
-# or from Git
-dsh plugin --profile web add github:dsh-ssh/dsh-ssh#path:packages/dsh-ssh
+dsh plugin --profile web add https://github.com/azwhikaru/dsh-ssh
+# or local path
+dsh plugin --profile web add <local repository path>
 ```
 
-Desktop: open *Plugins → Add plugin → Install third-party plugin* and enter the local `packages/dsh-ssh` directory path or Git repository URL.
+Desktop: open *Plugins → Add plugin → Install third-party plugin* and enter `https://github.com/azwhikaru/dsh-ssh` or the local repository path.
 
 Uninstall:
 

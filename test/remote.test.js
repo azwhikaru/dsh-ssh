@@ -1,6 +1,6 @@
 // @dsh-ssh/dsh-ssh — functional unit test of the host Typert remote service.
 // Requires the peer deps installed by pnpm install (cordis + typert-protocol
-// live under packages/dsh-ssh/node_modules). Verifies the service registers a
+// live under node_modules). Verifies the service registers a
 // visible typertRemote binding and that testConnection merges stored secrets
 // before delegating to the pool.
 import { test } from 'node:test';
